@@ -20,7 +20,50 @@ export async function GET(request: NextRequest) {
   const guard = await requireAdmin(request)
   if (guard instanceof Response) return guard
 
+  const view = request.nextUrl.searchParams.get('view')
+  const idsParam = request.nextUrl.searchParams.get('ids')
+
   try {
+    /* ?ids=1,2,3 - full rows for specific listings (max 25): the moderation
+       console's detail pane and its look-ahead prefetch. */
+    if (idsParam !== null) {
+      const ids = [...new Set(
+        idsParam.split(',').map((s) => Number(s.trim())).filter((n) => Number.isInteger(n) && n > 0),
+      )].slice(0, 25)
+      if (ids.length === 0) return Response.json([])
+      const rows = await query(
+        `SELECT s.*, p.name as plan_name, p.slug as plan_slug,
+                c.name as category_name, c.slug as category_slug, c.color as category_color, c.icon as category_icon,
+                co.name as country_name
+           FROM submissions s
+           LEFT JOIN plans p ON p.id = s.plan_id
+           LEFT JOIN categories c ON c.id = s.category_id
+           LEFT JOIN countries co ON co.id = s.country_id
+          WHERE s.id IN (${ids.map(() => '?').join(',')})`,
+        ids,
+      )
+      return Response.json(rows)
+    }
+
+    /* ?view=list - slim rows for the moderation list: only what the list,
+       filters, search and counters read. The full rows below were 29 MB
+       (3 MB gzipped) for 7.4K listings on Dec 14 2026; this is ~10x smaller. */
+    if (view === 'list') {
+      const rows = await query(`
+        SELECT s.id, s.company_name, s.contact_name, s.email, s.slug, s.status, s.listing_mode,
+               s.logo_url, s.verified, s.created_at,
+               p.name as plan_name, p.slug as plan_slug,
+               c.name as category_name,
+               co.name as country_name
+        FROM submissions s
+        LEFT JOIN plans p ON p.id = s.plan_id
+        LEFT JOIN categories c ON c.id = s.category_id
+        LEFT JOIN countries co ON co.id = s.country_id
+        ORDER BY s.created_at DESC LIMIT 50000
+      `)
+      return Response.json(rows)
+    }
+
     const rows = await query(`
       SELECT s.*, p.name as plan_name, p.slug as plan_slug,
              c.name as category_name, c.slug as category_slug, c.color as category_color, c.icon as category_icon,

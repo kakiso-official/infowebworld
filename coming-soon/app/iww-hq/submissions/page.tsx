@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useState, useRef, useCallback, type ReactNode } from 'react'
 import './submissions.css'
 import {
-  fetchAllSubmissions,
+  fetchSubmissionList,
+  fetchSubmissionsByIds,
   updateSubmissionStatus,
   deleteSubmission,
   type RealSubmission,
@@ -53,6 +54,13 @@ const DEVICES = [
   { key: 'mobile',  label: 'Mobile',  w: 390 },
 ] as const
 type DeviceKey = (typeof DEVICES)[number]['key']
+
+/* Rows rendered per "Show more" step. Rendering all ~7K rows (each with a
+   logo image) at once froze the Active / All tabs. */
+const LIST_PAGE = 200
+/* Full records loaded ahead of the opened row, so stepping down the queue
+   never waits on the network. */
+const PREFETCH_AHEAD = 5
 
 function formatDate(iso: string): string {
   if (!iso) return ''
@@ -118,6 +126,19 @@ export default function SubmissionsPage() {
   const [busy, setBusy] = useState(false)
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; msg: string } | null>(null)
   const [previewSub, setPreviewSub] = useState<RealSubmission | null>(null)
+  const [loaded, setLoaded] = useState(false)
+  const [shown, setShown] = useState(LIST_PAGE)
+
+  /* Full rows by id. The list loads slim rows (fetchSubmissionList); the
+     detail pane, FAQ editor and preview need every field, so those load per
+     row on demand, plus a few rows ahead. detailVer stops a slower, older
+     response from overwriting a newer one or a local status change. */
+  const [details, setDetails] = useState<Record<string, RealSubmission>>({})
+  const [failedIds, setFailedIds] = useState<Set<string>>(new Set())
+  const detailsRef = useRef(details)
+  detailsRef.current = details
+  const detailVer = useRef<Record<string, number>>({})
+  const inflight = useRef<Set<string>>(new Set())
 
   const flash = (kind: 'ok' | 'err', msg: string) => {
     setToast({ kind, msg })
@@ -126,11 +147,82 @@ export default function SubmissionsPage() {
 
   const reload = async () => {
     try {
-      setSubs(await fetchAllSubmissions())
+      setSubs(await fetchSubmissionList())
     } catch (err) {
       console.error(err)
       flash('err', 'Could not load submissions.')
+    } finally {
+      setLoaded(true)
     }
+  }
+
+  const bump = (id: string) => {
+    const v = (detailVer.current[id] || 0) + 1
+    detailVer.current[id] = v
+    return v
+  }
+
+  const markFailed = (ids: string[], failed: boolean) => {
+    if (ids.length === 0) return
+    setFailedIds(prev => {
+      if (ids.every(id => prev.has(id) === failed)) return prev
+      const next = new Set(prev)
+      ids.forEach(id => { if (failed) next.add(id); else next.delete(id) })
+      return next
+    })
+  }
+
+  /* Fetch full records for ids not loaded yet (force = refetch anyway). */
+  const loadDetails = async (ids: string[], force = false) => {
+    const want = [...new Set(ids)].filter(id =>
+      id && (force || (!detailsRef.current[id] && !inflight.current.has(id))))
+    if (want.length === 0) return
+    const ver: Record<string, number> = {}
+    for (const id of want) { ver[id] = bump(id); inflight.current.add(id) }
+    const current = (id: string) => detailVer.current[id] === ver[id]
+    markFailed(want, false)
+    try {
+      const rows = await fetchSubmissionsByIds(want)
+      const got = new Set(rows.map(r => r.id))
+      setDetails(prev => {
+        const next = { ...prev }
+        for (const r of rows) if (current(r.id)) next[r.id] = r
+        return next
+      })
+      markFailed(want.filter(id => !got.has(id) && current(id)), true)
+    } catch (err) {
+      console.error(err)
+      markFailed(want.filter(current), true)
+    } finally {
+      for (const id of want) if (current(id)) inflight.current.delete(id)
+    }
+  }
+
+  /* Reflect a finished action locally at once (patch = changed fields,
+     null = removed) instead of waiting on a reload; the background reload()
+     then syncs anything else the server changed. */
+  const applyLocal = (ids: string[], patch: Partial<RealSubmission> | null) => {
+    const set = new Set(ids)
+    ids.forEach(id => { bump(id); inflight.current.delete(id) })
+    setSubs(prev => patch
+      ? prev.map(s => set.has(s.id) ? { ...s, ...patch } : s)
+      : prev.filter(s => !set.has(s.id)))
+    setDetails(prev => {
+      const next = { ...prev }
+      for (const id of ids) {
+        if (!next[id]) continue
+        if (patch) next[id] = { ...next[id], ...patch }
+        else delete next[id]
+      }
+      return next
+    })
+  }
+
+  /* After Gemini fill / category / design changes: refetch that row's full
+     record for the detail pane, then sync the list in the background. */
+  const refreshRow = async (id: string) => {
+    await loadDetails([id], true)
+    void reload()
   }
 
   useEffect(() => { reload() }, [])
@@ -193,10 +285,27 @@ export default function SubmissionsPage() {
     return out
   }, [base, statusFilter, sort, search])
 
+  /* Back to the first page of rows whenever the filters or sort change. */
+  useEffect(() => { setShown(LIST_PAGE) }, [search, statusFilter, modeFilter, categoryFilter, countryFilter, planFilter, sort])
+
   const selected = useMemo(
     () => filtered.find(s => s.id === selectedId) || subs.find(s => s.id === selectedId) || null,
     [filtered, subs, selectedId],
   )
+  /* The opened row's full record (undefined until it has loaded). */
+  const selectedFull = selectedId ? details[selectedId] : undefined
+
+  /* Load the opened row's full record plus the next few in the list. Short
+     debounce: typing in search re-selects the first match on every key. */
+  useEffect(() => {
+    if (!selectedId) return
+    const t = window.setTimeout(() => {
+      const i = filtered.findIndex(f => f.id === selectedId)
+      const ahead = i >= 0 ? filtered.slice(i + 1, i + 1 + PREFETCH_AHEAD).map(f => f.id) : []
+      void loadDetails([selectedId, ...ahead])
+    }, 120)
+    return () => window.clearTimeout(t)
+  }, [selectedId, filtered])
 
   /* Keep the detail pane populated as the filtered set changes. */
   useEffect(() => {
@@ -236,8 +345,10 @@ export default function SubmissionsPage() {
     setBusy(true)
     try {
       await updateSubmissionStatus(id, status)
+      applyLocal([id], { status })
       flash('ok', `Marked ${STATUS_LABEL[status].toLowerCase()}.`)
-      await reload()
+      void reload()
+      void loadDetails([id], true)
     } catch { flash('err', 'Status change failed.') } finally { setBusy(false) }
   }
 
@@ -246,9 +357,10 @@ export default function SubmissionsPage() {
     setBusy(true)
     try {
       await deleteSubmission(id)
+      applyLocal([id], null)
       flash('ok', 'Deleted.')
       if (selectedId === id) setSelectedId(null)
-      await reload()
+      void reload()
     } catch { flash('err', 'Delete failed.') } finally { setBusy(false) }
   }
 
@@ -259,9 +371,10 @@ export default function SubmissionsPage() {
     setBusy(true)
     try {
       await runChunked(ids, 6, id => updateSubmissionStatus(id, status))
+      applyLocal(ids, { status })
       flash('ok', `${ids.length} listing${ids.length > 1 ? 's' : ''} marked ${STATUS_LABEL[status].toLowerCase()}.`)
-      clearChecked(); await reload()
-    } catch { flash('err', 'Bulk update failed.') } finally { setBusy(false) }
+      clearChecked(); void reload()
+    } catch { flash('err', 'Bulk update failed.'); void reload() } finally { setBusy(false) }
   }
 
   const bulkDelete = async () => {
@@ -271,9 +384,10 @@ export default function SubmissionsPage() {
     setBusy(true)
     try {
       await runChunked(ids, 6, id => deleteSubmission(id))
+      applyLocal(ids, null)
       flash('ok', `${ids.length} deleted.`)
-      clearChecked(); await reload()
-    } catch { flash('err', 'Bulk delete failed.') } finally { setBusy(false) }
+      clearChecked(); void reload()
+    } catch { flash('err', 'Bulk delete failed.'); void reload() } finally { setBusy(false) }
   }
 
   const saveFaqs = async (id: string, faqs: FaqItem[]) => {
@@ -287,7 +401,7 @@ export default function SubmissionsPage() {
       })
       if (!res.ok) throw new Error()
       flash('ok', 'FAQs saved.')
-      setSubs(prev => prev.map(s => s.id === id ? { ...s, faqs } : s))
+      setDetails(prev => prev[id] ? { ...prev, [id]: { ...prev[id], faqs } } : prev)
     } catch { flash('err', 'Could not save FAQs.') } finally { setBusy(false) }
   }
 
@@ -394,13 +508,15 @@ export default function SubmissionsPage() {
           )}
 
           <div className="sub-rows">
-            {filtered.length === 0 ? (
+            {!loaded ? (
+              <div className="sub-empty">Loading submissions…</div>
+            ) : filtered.length === 0 ? (
               <div className="sub-empty">
                 {statusFilter === 'pending' && !filtersDirty
                   ? 'Inbox zero — no pending submissions.'
                   : 'No listings match these filters.'}
               </div>
-            ) : filtered.map(s => {
+            ) : filtered.slice(0, shown).map(s => {
               const isActive = s.id === selectedId
               const isChecked = checked.has(s.id)
               return (
@@ -416,7 +532,7 @@ export default function SubmissionsPage() {
                   <button className="sub-row-main" onClick={() => setSelectedId(s.id)}>
                     <span className="sub-row-logo">
                       {s.logoUrl
-                        ? <img src={s.logoUrl} alt="" />
+                        ? <img src={s.logoUrl} alt="" loading="lazy" decoding="async" />
                         : <span>{(s.companyName || '?').slice(0, 1).toUpperCase()}</span>}
                     </span>
                     <span className="sub-row-text">
@@ -441,21 +557,36 @@ export default function SubmissionsPage() {
                 </div>
               )
             })}
+            {loaded && filtered.length > shown && (
+              <button type="button" className="sub-more" onClick={() => setShown(n => n + LIST_PAGE)}>
+                Show {Math.min(LIST_PAGE, filtered.length - shown)} more
+                <span className="sub-more-left"> · {(filtered.length - shown).toLocaleString()} not shown</span>
+              </button>
+            )}
           </div>
         </aside>
 
         <section className="sub-detail">
-          {selected ? (
+          {selected && selectedFull ? (
             <SubmissionDetail
-              key={selected.id}
-              sub={selected}
+              key={selectedFull.id}
+              sub={selectedFull}
               busy={busy}
               onSetStatus={setStatus}
               onDelete={remove}
               onSaveFaqs={saveFaqs}
               onPreview={setPreviewSub}
-              onEnriched={reload}
+              onEnriched={() => refreshRow(selectedFull.id)}
               flash={flash}
+            />
+          ) : selected ? (
+            /* Full record still loading: show the header from the list row.
+               The editable sections (FAQ editor etc.) only mount with the full
+               record, so they never start out empty. */
+            <DetailLoading
+              sub={selected}
+              failed={failedIds.has(selected.id)}
+              onRetry={() => { void loadDetails([selected.id], true) }}
             />
           ) : (
             <div className="sub-detail-empty">
@@ -722,6 +853,37 @@ function SubmissionDetail({ sub, busy, onSetStatus, onDelete, onSaveFaqs, onPrev
 
       {/* FAQ editor — keyed by id so it re-inits per submission (no reset effect). */}
       <FaqEditor key={sub.id} sub={sub} onSave={onSaveFaqs} busy={busy} />
+    </>
+  )
+}
+
+/* Header-only placeholder while the opened row's full record loads. */
+function DetailLoading({ sub, failed, onRetry }: { sub: RealSubmission; failed: boolean; onRetry: () => void }) {
+  return (
+    <>
+      <div className="sub-hero">
+        <div className="sub-hero-logo">
+          {sub.logoUrl
+            ? <img src={sub.logoUrl} alt={sub.companyName} />
+            : <span>{(sub.companyName || '?').slice(0, 1).toUpperCase()}</span>}
+        </div>
+        <div>
+          <h2 className="sub-hero-name">{sub.companyName}</h2>
+          <div className="sub-hero-meta">
+            <span className={`sub-pill sub-pill--${sub.status}`}>{STATUS_LABEL[sub.status]}</span>
+            <span className={`sub-tag sub-tag--${sub.listingMode}`}>{sub.listingMode === 'company' ? 'Company' : 'Product'}</span>
+            <span className={`sub-plan ${planClass(sub.plan)}`}>{planShort(sub.planName, sub.plan)}</span>
+          </div>
+        </div>
+      </div>
+      <div className="sub-detail-loading">
+        {failed ? (
+          <>
+            <span>Could not load this submission.</span>
+            <button type="button" className="sub-btn sub-btn--ghost" onClick={onRetry}>Retry</button>
+          </>
+        ) : 'Loading details…'}
+      </div>
     </>
   )
 }

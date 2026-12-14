@@ -91,17 +91,29 @@ const Bar = ({ pct, color }: { pct: number; color: string }) => (
   </div>
 )
 
+/* eslint-disable @typescript-eslint/no-explicit-any */
 export default function Dashboard() {
-  const [d, setD] = useState<DashData | null>(null)
+  const [core, setCore] = useState<any>(null)
+  const [traffic, setTraffic] = useState<any>(null)
   const [err, setErr] = useState('')
 
   useEffect(() => {
-    fetch(API).then(r => r.json()).then(raw => setD(transformApiResponse(raw))).catch(() => setErr('Could not load dashboard data. Check database connection.'))
+    /* Two parallel requests: the database counts arrive in about a second;
+       the traffic numbers (big analytics scans, cached on the server) fill
+       their cards in when ready instead of holding up the whole page. */
+    fetch(`${API}?part=core`).then(r => r.json())
+      .then(raw => { if (raw?.ok === false) throw new Error('stats failed'); setCore(raw) })
+      .catch(() => setErr('Could not load dashboard data. Check database connection.'))
+    fetch(`${API}?part=traffic`).then(r => r.json())
+      .then(raw => setTraffic(raw?.ok === false ? {} : raw))
+      .catch(() => setTraffic({}))
   }, [])
 
   if (err) return <div style={{ maxWidth: 600, margin: '2rem auto', padding: '2rem', background: '#FDDDD6', borderRadius: 20, textAlign: 'center', color: '#E8553D', fontWeight: 700, fontSize: '.85rem' }}>{err}</div>
-  if (!d) return <div style={{ textAlign: 'center', padding: '3rem', color: 'var(--h-muted)', fontSize: '.85rem' }}>Loading real data from database...</div>
+  if (!core) return <div style={{ textAlign: 'center', padding: '3rem', color: 'var(--h-muted)', fontSize: '.85rem' }}>Loading real data from database...</div>
 
+  const d: DashData = transformApiResponse({ ...core, ...(traffic || {}) })
+  const trafficLoading = traffic === null
   const s = d.stats
   const maxV = Math.max(...d.dailyViews, 1)
   const maxCat = d.byCat[0]?.cnt || 1
@@ -113,9 +125,9 @@ export default function Dashboard() {
       {/* Stat cards */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '.6rem', marginBottom: '.65rem' }}>
         {[
-          { l: 'Total Views', v: s.totalPageViews, c: '#E8553D' },
-          { l: 'Today', v: s.todayViews, c: '#14B8A6' },
-          { l: 'Unique Visitors', v: s.totalUnique, c: '#3B82F6' },
+          { l: 'Total Views', v: trafficLoading ? '…' : s.totalPageViews, c: '#E8553D' },
+          { l: 'Today', v: trafficLoading ? '…' : s.todayViews, c: '#14B8A6' },
+          { l: 'Unique Visitors', v: trafficLoading ? '…' : s.totalUnique, c: '#3B82F6' },
           { l: 'Submissions', v: s.totalSubmissions, c: '#8B5CF6' },
           { l: 'Waitlist', v: s.waitlistTotal, c: '#F59E0B' },
           { l: 'Paid', v: s.paidMembers, c: '#2FAE6A' },
@@ -133,7 +145,7 @@ export default function Dashboard() {
         <Card>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '.75rem' }}>
             <H>Real Visitors — Last 7 Days</H>
-            <span style={{ fontSize: '.58rem', fontWeight: 700, color: 'var(--h-accent)' }}>{d.dailyViews.reduce((a, b) => a + b, 0)} total</span>
+            <span style={{ fontSize: '.58rem', fontWeight: 700, color: 'var(--h-accent)' }}>{trafficLoading ? '…' : d.dailyViews.reduce((a, b) => a + b, 0)} total</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'flex-end', gap: '.4rem', height: 130 }}>
             {d.dailyViews.map((v, i) => (
@@ -207,7 +219,9 @@ export default function Dashboard() {
           {/* Top pages */}
           <Card>
             <H>Top Pages (Real)</H>
-            {d.topPages.length === 0 ? (
+            {trafficLoading ? (
+              <p style={{ fontSize: '.72rem', color: 'var(--h-muted)' }}>Loading…</p>
+            ) : d.topPages.length === 0 ? (
               <p style={{ fontSize: '.72rem', color: 'var(--h-muted)' }}>No views yet</p>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '.55rem' }}>
@@ -226,7 +240,9 @@ export default function Dashboard() {
           {/* Top referrers */}
           <Card>
             <H>Referrers (Real)</H>
-            {d.topReferrers.length === 0 ? (
+            {trafficLoading ? (
+              <p style={{ fontSize: '.72rem', color: 'var(--h-muted)' }}>Loading…</p>
+            ) : d.topReferrers.length === 0 ? (
               <p style={{ fontSize: '.72rem', color: 'var(--h-muted)' }}>No referrer data</p>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '.55rem' }}>

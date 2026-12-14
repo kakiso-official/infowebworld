@@ -306,6 +306,25 @@
   color: var(--mute); font-size: 13px;
 }
 
+/* "Show N more" at the foot of a long list (rows render in steps). */
+.sub-more {
+  display: block; width: 100%;
+  padding: 12px 18px;
+  border: 0; border-top: 1px solid var(--border-2);
+  background: var(--bg-soft);
+  color: var(--ink-2); font: inherit; font-size: 12.5px; font-weight: 700;
+  cursor: pointer;
+}
+.sub-more:hover { background: var(--bg-tint) }
+.sub-more-left { color: var(--mute); font-weight: 500 }
+
+/* Detail pane while the opened row's full record loads. */
+.sub-detail-loading {
+  display: flex; align-items: center; gap: 10px;
+  padding: 18px 24px;
+  color: var(--mute); font-size: 13px;
+}
+
 /* ─── Pills / tags / plans ────────────────────────────────────────── */
 .sub-pill {
   display: inline-flex; align-items: center; gap: 4px;

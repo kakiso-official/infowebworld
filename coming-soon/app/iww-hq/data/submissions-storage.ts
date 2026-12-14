@@ -266,6 +266,29 @@ export async function fetchAllSubmissions(): Promise<RealSubmission[]> {
   } catch { return [] }
 }
 
+/** Moderation list: slim rows with only what the list, filters, search and
+ *  counters read (~10x smaller than fetchAllSubmissions). Detail-only fields
+ *  are empty here; load them with fetchSubmissionsByIds. Throws on failure so
+ *  a failed background refresh never wipes the list. */
+export async function fetchSubmissionList(): Promise<RealSubmission[]> {
+  const res = await fetch(`${API}/submissions?view=list`, { credentials: 'same-origin', cache: 'no-store' })
+  if (!res.ok) throw new Error(`Could not load submissions (${res.status})`)
+  const rows: Record<string, unknown>[] = await res.json()
+  return rows.map(mapRow)
+}
+
+/** Full rows for specific ids (max 25 per call): the detail pane and the
+ *  look-ahead prefetch. Throws on failure; ids that don't exist are omitted. */
+export async function fetchSubmissionsByIds(ids: string[]): Promise<RealSubmission[]> {
+  if (ids.length === 0) return []
+  const res = await fetch(`${API}/submissions?ids=${ids.map(encodeURIComponent).join(',')}`, {
+    credentials: 'same-origin', cache: 'no-store',
+  })
+  if (!res.ok) throw new Error(`Could not load submission details (${res.status})`)
+  const rows: Record<string, unknown>[] = await res.json()
+  return rows.map(mapRow)
+}
+
 export async function fetchSubmissionStats() {
   const subs = await fetchAllSubmissions()
   return {

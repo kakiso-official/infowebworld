@@ -50,7 +50,7 @@ const GROUPS: NavGroup[] = [
 
 const LINKS: NavItem[] = GROUPS.flatMap(g => g.items).filter(i => !i.isLogout)
 
-export default function AdminShell({ children, onLogout }: { children: React.ReactNode; onLogout: () => void }) {
+export default function AdminShell({ children, onLogout, hidden = false }: { children: React.ReactNode; onLogout: () => void; hidden?: boolean }) {
   const path = usePathname() || ''
   const [open, setOpen] = useState(false)
   const title = LINKS.find(n => path === n.href || path.startsWith(n.href + '/'))?.label
@@ -89,7 +89,9 @@ export default function AdminShell({ children, onLogout }: { children: React.Rea
 
   return (
     /* `adm-scope` retained so admin-forms.css keeps styling inputs/selects. */
-    <div className="tp-root adm-scope">
+    /* `hidden`: mounted (so the page's data requests start) but not shown
+       while the layout's session check is still in flight. */
+    <div className="tp-root adm-scope" style={hidden ? { display: 'none' } : undefined}>
       {/* Mobile top bar */}
       <div className="tp-mobile-bar">
         <Link href="/iww-hq/dashboard" className="tp-mobile-logo" onClick={() => setOpen(false)}>
