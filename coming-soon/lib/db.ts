@@ -21,9 +21,19 @@ function getPool() {
       waitForConnections: true,
       queueLimit: 50,
       connectTimeout: 10000,
-      enableKeepAlive: false,
+      /* Keep warm connections (Dec 2026). With maxIdle 1 the pool closed all
+         but one connection after every burst, so most queries paid for a new
+         connection (TCP + login: several round trips to the DB in Montreal)
+         plus a fresh PREPARE. Idle connections still close after 30 s and the
+         ceiling stays 8, so the 50-connection cap is not affected. */
+      enableKeepAlive: true,
       idleTimeout: 30000,
-      maxIdle: 1,
+      maxIdle: 8,
+      /* The cPanel DB server is shared: max_prepared_stmt_count (16,382) is
+         one budget for every account on it. Cap each connection's statement
+         cache (mysql2 closes evicted statements) so 8 warm connections hold
+         at most ~1K server-side statements. */
+      maxPreparedStatements: 128,
       ssl: process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : undefined,
     })
   }

@@ -35,9 +35,11 @@ function getAnPool(): Pool {
       waitForConnections: true,
       queueLimit: 2000,
       connectTimeout: 10000,
-      enableKeepAlive: false,
+      /* Keep the (max 3) connections warm instead of reopening them after
+         every burst - see lib/db.ts. Text protocol, so no statement cache. */
+      enableKeepAlive: true,
       idleTimeout: 30000,
-      maxIdle: 1,
+      maxIdle: AN_POOL_LIMIT,
       timezone: 'Z',
       dateStrings: true,
       decimalNumbers: true,

@@ -134,14 +134,18 @@ function applyHeaders(response: NextResponse, pathname: string, isVercelApp: boo
     response.headers.set('Cache-Control', 'private, no-store, no-cache, must-revalidate, max-age=0')
     response.headers.set('CDN-Cache-Control', 'no-store')
     response.headers.set('Vercel-CDN-Cache-Control', 'no-store')
+    response.headers.set('Cloudflare-CDN-Cache-Control', 'no-store')
     return
   }
+
+  /* Every public page gets the Cloudflare edge policy (see CF_EDGE_CACHE). */
+  response.headers.set('Cloudflare-CDN-Cache-Control', CF_EDGE_CACHE)
 
   /* ISR routes (/listing, /profile) manage their own freshness via
      revalidate=172800. The old unconditional CDN-Cache-Control s-maxage=3600
      here forced the edge to re-fetch every one of the ~6.5K pages from
      origin up to 48x more often than designed (verified live:
-     X-Vercel-Cache STALE at 16h). Leave their headers completely alone. */
+     X-Vercel-Cache STALE at 16h). Leave their other headers alone. */
   if (ISR_PATH_RE.test(pathname)) {
     return
   }
@@ -159,6 +163,21 @@ function applyHeaders(response: NextResponse, pathname: string, isVercelApp: boo
   response.headers.set('CDN-Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=3600')
   response.headers.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300')
 }
+
+/* Cloudflare edge cache (Dec 2026). Cloudflare reads Cloudflare-CDN-Cache-Control
+   ahead of every other cache header and browsers ignore it, so this sets ONLY
+   Cloudflare's copy of a public page:
+   - max-age=600: a copy is fresh for 10 min. Cloudflare is NOT purged by
+     revalidatePath or a deploy, so edits, approvals and a missing page that
+     goes live show up within ~10 min.
+   - stale-while-revalidate=86400: for a day after that, Cloudflare answers
+     instantly from its copy and refreshes it in the background, so rarely
+     visited pages stay fast too. (s-maxage would turn that off, hence max-age.)
+   Inert until the Cloudflare Cache Rule ("Use cache-control header if present,
+   bypass cache if not") is switched on; Always Online must be off for the
+   stale-while-revalidate part. Pages served here read no cookies, so one
+   cached copy is right for every visitor. */
+const CF_EDGE_CACHE = 'public, max-age=600, stale-while-revalidate=86400'
 
 /* /listing + /profile are real ISR routes with their own 48h revalidate. */
 const ISR_PATH_RE = /^\/(listing|profile)\//
